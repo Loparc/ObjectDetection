@@ -5,19 +5,39 @@ import numpy as np
 from PIL import Image
 from torch.utils.data import Dataset
 from torchvision import transforms
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent.parent
 IMAGES_DIR = Path("/dtu/datasets1/02516/potholes/images")
-PROPOSALS_JSON = ROOT / "object_proposals" / "proposals_labeled.json"
+PROPOSALS_JSON = ROOT / "object_proposals" / "proposals_labeled_N1500.json"
 SPLITS_JSON = ROOT / "data_extraction" / "splits.json"
-
+ANNOTATIONS_DIR = Path("/dtu/datasets1/02516/potholes/annotations")
 IMAGENET_MEAN = [0.485, 0.456, 0.406]
 IMAGENET_STD = [0.229, 0.224, 0.225]
+
+def read_gt(xml_file):
+    root = ET.parse(xml_file).getroot()
+    boxes = []
+    for obj in root.iter('object'):
+        b = obj.find("bndbox")
+        boxes.append([int(b.find("xmin").text), int(b.find("ymin").text),
+                      int(b.find("xmax").text), int(b.find("ymax").text)])
+    return boxes
 
 def default_transform():
     """to add augmentation"""
     return transforms.Compose([
         transforms.Resize((224, 224)),
+        transforms.ToTensor(),
+        transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+    ])
+
+def train_transform():
+    """Augmentation for the training crops only."""
+    return transforms.Compose([
+        transforms.Resize((224, 224)),
+        transforms.RandomHorizontalFlip(),
+        transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2),
         transforms.ToTensor(),
         transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
     ])
@@ -40,11 +60,12 @@ its box (xmin, ymin, xmax, ymax) and its label (0 = background, 1 = pothole)"""
 class ProposalDataset(Dataset):
     """Each sample = (224x224 crop of one proposal, label 0/1)."""
 
-    def __init__(self, split, proposals=None, transform=None):
+    def __init__(self, split, proposals=None, transform=None, add_gt=False):
         """
         :param split: "train", "val" or "test"
         :param proposals: dictionary already loaded from the JSON (avoids reading it multiple times)
         :param transform: transformations applied to each crop
+        :param add_gt: if True, the ground-truth boxes are added as extra pothole samples (training only)
         """
         if proposals is None:
             proposals = json.load(open(PROPOSALS_JSON))
@@ -57,11 +78,19 @@ class ProposalDataset(Dataset):
 
         # Store all proposals as flat numpy arrays (much lighter than Python lists)
         img_idx, boxes, labels = [], [], []
+        n_gt = 0
         for i, name in enumerate(self.image_names):
             arr = np.asarray(proposals[name], dtype=np.int32)   # (M, 5)
+            if add_gt:
+                gt = np.asarray(read_gt(ANNOTATIONS_DIR / f"{name}.xml"), dtype=np.int32)
+                gt = np.column_stack([gt, np.ones(len(gt), dtype=np.int32)])   # label 1
+                arr = np.concatenate([arr, gt])
+                n_gt += len(gt)
             img_idx.append(np.full(len(arr), i, dtype=np.int32))
             boxes.append(arr[:, :4])
             labels.append(arr[:, 4])
+        if add_gt:
+            print(f"Added {n_gt} ground-truth boxes as positives ({split})")
         self.img_idx = np.concatenate(img_idx)                   # which image each proposal belongs to
         self.boxes = np.concatenate(boxes)                       # xmin, ymin, xmax, ymax
         self.labels = np.concatenate(labels).astype(np.int64)    # 0 background, 1 pothole

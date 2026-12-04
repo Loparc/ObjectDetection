@@ -4,10 +4,10 @@ import argparse
 import numpy as np
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader, RandomSampler, Subset
+from torch.utils.data import DataLoader, RandomSampler, WeightedRandomSampler, Subset
 
 from CNN import vgg16
-from data_extraction.proposal_dataset import ProposalDataset, PROPOSALS_JSON, fixed_val_subset
+from data_extraction.proposal_dataset import ProposalDataset, PROPOSALS_JSON, fixed_val_subset, train_transform
 from evaluate import evaluate_metrics, compute_metrics, confusion_counts, plot_learning_curves
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -86,10 +86,11 @@ if __name__ == '__main__':
     EXP_NAME = args.exp
 
     TRAIN_SAMPLES = 50000   # proposals per epoch
-    VAL_SAMPLES   = 20000   # fixed validation subset
+    VAL_SAMPLES   = 50000   # fixed validation subset
     BATCH_SIZE    = 64
     NUM_EPOCHS    = 10
     LR            = 1e-4
+    POS_FRAC      = 0.25
 
     OUTPUT_DIR = os.path.join(SCRIPT_DIR, 'results')
     os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -100,8 +101,17 @@ if __name__ == '__main__':
     dataset_val   = ProposalDataset('val', proposals)
     del proposals
 
-    # new random subset every epoch, natural class proportion (no balancing)
-    sampler_train = RandomSampler(dataset_train, replacement=False, num_samples=TRAIN_SAMPLES)
+    if POS_FRAC is None:
+        # natural class proportion
+        sampler_train = RandomSampler(dataset_train, replacement=False, num_samples=TRAIN_SAMPLES)
+    else:
+        # balanced batches: 25% potholes per batch on average    
+        labels = dataset_train.labels
+        n_pos = (labels == 1).sum()
+        n_neg = (labels == 0).sum()
+        sample_weights = np.where(labels == 1, POS_FRAC / n_pos, (1 - POS_FRAC) / n_neg)
+        sampler_train = WeightedRandomSampler(sample_weights, num_samples=TRAIN_SAMPLES, replacement=True)
+
     dataloader_train = DataLoader(dataset_train, batch_size=BATCH_SIZE, sampler=sampler_train, num_workers=4)
 
     val_idx = fixed_val_subset(dataset_val.labels, VAL_SAMPLES)
@@ -110,6 +120,7 @@ if __name__ == '__main__':
     model = vgg16(pretrained=True).to(device)
 
     loss_fn   = nn.CrossEntropyLoss()
+    #loss_fn = nn.CrossEntropyLoss(weight=torch.tensor([1.0, 8], device=device))
     optimizer = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=3, min_lr=1e-6)
 
