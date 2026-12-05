@@ -63,6 +63,11 @@ class VGG16(nn.Module):
         x = torch.flatten(x, 1)
         return self.classifier(x)
 
+def load_vgg16(path):
+    model = VGG16()
+    model.load_state_dict(torch.load(path, weights_only=True))
+    return model
+
 def vgg16(pretrained=False):
     '''
     MUST use this function to create the convolutional model

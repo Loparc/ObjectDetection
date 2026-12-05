@@ -71,6 +71,7 @@ class ProposalDataset(Dataset):
             proposals = json.load(open(PROPOSALS_JSON))
         self.image_names = json.load(open(SPLITS_JSON))[split]
         self.transform = transform or default_transform()
+        self.split = split
 
         # Load all images of this split into memory (only once)
         paths = {p.stem: p for p in IMAGES_DIR.iterdir()}
@@ -108,4 +109,8 @@ class ProposalDataset(Dataset):
         x2, y2 = min(W, max(x2, x1 + 1)), min(H, max(y2, y1 + 1))
 
         crop = img.crop((x1, y1, x2, y2))
-        return self.transform(crop), self.labels[i]
+
+        if self.split == "test":
+            return self.transform(crop), self.labels[i], self.boxes[i], self.img_idx[i]
+        else:
+            return self.transform(crop), self.labels[i]

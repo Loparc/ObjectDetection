@@ -1,50 +1,43 @@
 import numpy as np
+from collections import defaultdict
 
-
-def apply_nms(boxes, scores, iou_threshold=0.5, score_threshold=0.0, max_output=0):
-    boxes = np.array(boxes, dtype=float)
-    scores = np.array(scores, dtype=float)
-
+def _nms_indices(boxes, scores, iou_threshold):
+    boxes = np.asarray(boxes, dtype=float).reshape(-1, 4)
+    scores = np.asarray(scores, dtype=float)
     if len(boxes) == 0:
-        return []
+        return np.array([], dtype=np.int64)
 
-    x1, y1, x2, y2 = np.hsplit(boxes, 4)
+    x1, y1, x2, y2 = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
+    areas = (x2 - x1) * (y2 - y1)
+    order = np.argsort(-scores, kind="stable")
+    order = order[(x2[order] > x1[order]) & (y2[order] > y1[order])] # drop degenerate boxes
 
-    widths = np.subtract(x2, x1)
-    heights = np.subtract(y2, y1)
-    areas = widths * heights
-    valid = (scores >= score_threshold) & (widths > 0) & (heights > 0)
-    candidates = np.where(valid)[0]
-
-    if len(candidates) == 0:
-        return []
-
-    order = candidates[np.argsort(-scores[candidates], kind="stable")]
-
-
-    keep = list()
+    keep = []
     while len(order) > 0:
-        best = order[0]
+        best, rest = order[0], order[1:]
         keep.append(best)
-        if max_output != 0 and len(keep) >= max_output:
-            break
-        rest = order[1:]
         if len(rest) == 0:
             break
 
-        inter_x1 = np.maximum(x1[best], x1[rest])
-        inter_y1 = np.maximum(y1[best], y1[rest])
-        inter_x2 = np.maximum(x2[best], x2[rest])
-        inter_y2 = np.maximum(y2[best], y2[rest])
+        inter_w = np.maximum(0.0, np.minimum(x2[best], x2[rest]) - np.maximum(x1[best], x1[rest]))
+        inter_h = np.maximum(0.0, np.minimum(y2[best], y2[rest]) - np.maximum(y1[best], y1[rest]))
+        inter = inter_w * inter_h
+        iou = inter / (areas[best] + areas[rest] - inter)
+        order = rest[iou <= iou_threshold]
+    return np.array(keep, dtype=np.int64)
 
-        inter_w = np.maximum(0.0, inter_x2 - inter_x1)
-        inter_h = np.maximum(0.0, inter_y2 - inter_y1)
+def apply_nms(predictions, iou_threshold=0.5, score_threshold=0.0, max_output=0):
+    by_img = defaultdict(list)
+    for img, score, box in predictions:
+        if score >= score_threshold:
+            by_img[img].append((score, box))
 
-        inter_area = inter_w * inter_h
-        union_area = areas[best] + areas[rest] - inter_area
-        iou = inter_area / union_area
-
-        survive = iou <= iou_threshold
-        order = rest[survive]
-
-    return np.array(keep, dtype=np.int64)   
+    out = []
+    for img, items in by_img.items():
+        scores = [s for s, _ in items]
+        boxes = [b for _, b in items]
+        keep = _nms_indices(boxes, scores, iou_threshold)
+        if max_output:
+            keep = keep[:max_output]
+        out.extend((img, scores[k], boxes[k]) for k in keep)
+    return out

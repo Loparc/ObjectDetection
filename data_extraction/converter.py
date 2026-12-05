@@ -24,4 +24,5 @@ def read_content(xml_file: str):
 
   return filename, list_with_all_boxes
 
-name, boxes = read_content("file.xml")
+if __name__ == "__main__":
+  name, boxes = read_content("file.xml")
